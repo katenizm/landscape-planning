@@ -1,6 +1,9 @@
 # Python virtual environment
 .venv/
 
+# Visual Studio Code settings
+.vscode/
+
 # Python temporary and cache files
 __pycache__/
 *.py[cod]
