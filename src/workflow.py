@@ -1,17 +1,18 @@
 """Связь между точкой запуска и этапами обработки.
 
-Сейчас файл получает пути к границе и нормативным зонам, параметры слоёв и
-размер ячейки. Этапы запускаются последовательно: граница, сетка, нормативная
-проверка.
+Сейчас файл получает пути к границе, нормативным зонам и подготовленному NDVI,
+параметры слоёв и размер ячейки. После границы и сетки тематические этапы NDVI
+и нормативной проверки могут запускаться независимо.
 
-Результаты — объекты ``BoundaryReport``, ``GridReport`` и ``NormativeReport``.
-Другие этапы будут добавляться только после отдельного согласования.
+Результаты — ``BoundaryReport``, ``GridReport``, ``NormativeReport`` и
+``NDVIReport``. Другие этапы добавляются только после согласования.
 """
 
 from pathlib import Path
 
 from .boundary import BoundaryReport, prepare_boundary
 from .grid import GridReport, build_grid
+from .ndvi import NDVIReport, process_ndvi
 from .standards import NormativeReport, run_normative_check
 
 
@@ -92,5 +93,39 @@ def run_normative_stage(
         zones_layer=zones_layer,
         grid_path=grid_path,
         boundary_path=boundary_path,
+        output_dir=output_dir,
+    )
+
+
+def run_ndvi_stage(
+    ndvi_path: str | Path,
+    *,
+    grid_path: str | Path,
+    boundary_path: str | Path,
+    valid_share_threshold: float = 0.8,
+    minimum_pixels_per_side: float = 3.0,
+    output_dir: str | Path = Path("data/output"),
+) -> NDVIReport:
+    """Запустить обработку одного подготовленного GeoTIFF NDVI.
+
+    Параметры:
+        ndvi_path: путь к одноканальному GeoTIFF.
+        grid_path: путь к независимой квадратной сетке.
+        boundary_path: путь к рабочей границе.
+        valid_share_threshold: порог действительных пикселей.
+        minimum_pixels_per_side: рекомендация разрешения.
+        output_dir: папка результата NDVI.
+    Возвращает:
+        ``NDVIReport`` с проверками растра и сводкой ячеек.
+    Ошибки:
+        Передаёт выше ``NDVIValidationError`` из ``src.ndvi``.
+    """
+
+    return process_ndvi(
+        ndvi_path,
+        grid_path=grid_path,
+        boundary_path=boundary_path,
+        valid_share_threshold=valid_share_threshold,
+        minimum_pixels_per_side=minimum_pixels_per_side,
         output_dir=output_dir,
     )

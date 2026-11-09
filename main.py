@@ -1,11 +1,11 @@
-"""Точка запуска границы, квадратной сетки и нормативной проверки.
+"""Точка запуска границы, сетки и независимых тематических проверок.
 
 Файл получает параметры, которые пользователь вводит в командной строке:
-путь к границе, нормативным зонам, названия слоёв, размер ячейки и папку
-результатов. Этап нормативной проверки запускается, если передан путь к зонам.
+путь к границе, нормативным зонам, подготовленному NDVI, названия слоёв, размер
+ячейки и папку результатов. Тематические этапы запускаются только по параметрам.
 
 Результат выполнения — код 0 при успехе или код 1 при понятной ошибке. Файлы
-сохраняют модули ``src.boundary``, ``src.grid`` и ``src.standards``.
+сохраняют модули ``src.boundary``, ``src.grid``, ``src.standards`` и ``src.ndvi``.
 """
 
 from __future__ import annotations
@@ -16,8 +16,14 @@ import sys
 
 from src.boundary import BoundaryReport, BoundaryValidationError
 from src.grid import GridReport, GridValidationError
+from src.ndvi import NDVIReport, NDVIValidationError
 from src.standards import NormativeReport, NormativeValidationError
-from src.workflow import run_boundary_stage, run_grid_stage, run_normative_stage
+from src.workflow import (
+    run_boundary_stage,
+    run_grid_stage,
+    run_ndvi_stage,
+    run_normative_stage,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -30,7 +36,7 @@ def _build_parser() -> argparse.ArgumentParser:
     """
 
     parser = argparse.ArgumentParser(
-        description="Проверить границу, построить сетку и оценить нормативные зоны."
+        description="Проверить границу, построить сетку и обработать тематические данные."
     )
     parser.add_argument(
         "boundary",
@@ -69,6 +75,23 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--normative-layer",
         help="название слоя нормативных зон внутри GeoPackage",
+    )
+    parser.add_argument(
+        "--ndvi",
+        type=Path,
+        help="путь к одному подготовленному одноканальному GeoTIFF NDVI",
+    )
+    parser.add_argument(
+        "--ndvi-valid-threshold",
+        type=float,
+        default=0.8,
+        help="порог доли действительных пикселей (по умолчанию: 0.8)",
+    )
+    parser.add_argument(
+        "--ndvi-min-pixels-side",
+        type=float,
+        default=3.0,
+        help="рекомендуемое число пикселей по стороне ячейки (по умолчанию: 3)",
     )
     return parser
 
@@ -155,6 +178,39 @@ def _print_normative_report(report: NormativeReport) -> None:
     print(f"Нормативная сетка: {report.output_file}")
 
 
+def _print_ndvi_report(report: NDVIReport) -> None:
+    """Показать основные результаты проверки NDVI.
+
+    Параметры:
+        report: готовый отчёт качества NDVI.
+    Возвращает:
+        Ничего; функция выводит понятную сводку.
+    Ошибки:
+        Самостоятельно ошибок не создаёт.
+    """
+
+    print("Обработка NDVI завершена.")
+    print(f"Исходная система растра: {report.original_crs}")
+    print(f"Рабочая система: {report.working_crs}")
+    print(
+        "Ячеек с недостаточными данными: "
+        f"{report.insufficient_data_cell_count} из {report.total_cell_count}"
+    )
+    print(
+        "Ячеек с недостаточным разрешением: "
+        f"{report.insufficient_resolution_cell_count}"
+    )
+    print(
+        "Значений вне диапазона [-1; 1]: "
+        f"{report.out_of_range_value_count}"
+    )
+    if report.warnings:
+        print("Предупреждения NDVI:")
+        for warning in report.warnings:
+            print(f"- {warning}")
+    print(f"Сетка с NDVI: {report.output_file}")
+
+
 def main() -> int:
     """Принять команду и запустить утверждённые этапы по порядку.
 
@@ -175,6 +231,7 @@ def main() -> int:
         return 1
 
     normative_report: NormativeReport | None = None
+    ndvi_report: NDVIReport | None = None
     try:
         # Сначала создаём проверенную рабочую границу.
         boundary_report = run_boundary_stage(
@@ -189,6 +246,16 @@ def main() -> int:
             recommended_cell_size_m=args.recommended_cell_size,
             output_dir=args.output_dir,
         )
+        if args.ndvi is not None:
+            # NDVI использует базовую сетку независимо от нормативного этапа.
+            ndvi_report = run_ndvi_stage(
+                args.ndvi,
+                grid_path=Path(grid_report.grid_file),
+                boundary_path=Path(boundary_report.output_file),
+                valid_share_threshold=args.ndvi_valid_threshold,
+                minimum_pixels_per_side=args.ndvi_min_pixels_side,
+                output_dir=args.output_dir,
+            )
         if args.normative_zones is not None:
             # Нормативный этап использует готовые сетку и рабочую границу.
             normative_report = run_normative_stage(
@@ -201,6 +268,7 @@ def main() -> int:
     except (
         BoundaryValidationError,
         GridValidationError,
+        NDVIValidationError,
         NormativeValidationError,
     ) as exc:
         print(f"Ошибка обработки: {exc}", file=sys.stderr)
@@ -208,6 +276,8 @@ def main() -> int:
 
     _print_report(boundary_report)
     _print_grid_report(grid_report)
+    if ndvi_report is not None:
+        _print_ndvi_report(ndvi_report)
     if normative_report is not None:
         _print_normative_report(normative_report)
     return 0
