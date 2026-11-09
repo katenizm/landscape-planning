@@ -1,4 +1,15 @@
-"""Загрузка, проверка и подготовка границы исследуемой территории."""
+"""Этап загрузки и проверки границы исследуемой территории.
+
+Модуль получает путь к GeoPackage или GeoJSON и, при необходимости, название
+слоя. Он проверяет геометрию, создаёт исправленную рабочую копию, объединяет
+объекты и переводит результат в подходящую метрическую систему координат.
+
+Результат работы — подготовленная граница ``working_boundary.gpkg`` и понятный
+отчёт ``boundary_report.json``. Исходный файл никогда не изменяется.
+
+Сокращение CRS в названиях переменных означает систему координат. UTM — это
+набор метрических проекций, разделяющий Землю на зоны для точных измерений.
+"""
 
 from __future__ import annotations
 
@@ -21,12 +32,16 @@ OUTPUT_LAYER = "working_boundary"
 
 
 class BoundaryValidationError(ValueError):
-    """Понятная пользователю ошибка проверки границы."""
+    """Ошибка, после которой продолжать подготовку границы небезопасно.
+
+    Текст такой ошибки предназначен для пользователя: он объясняет, что именно
+    не прошло проверку и что следует исправить в исходных данных.
+    """
 
 
 @dataclass(frozen=True)
 class BoundaryReport:
-    """Краткий результат подготовки границы."""
+    """Набор показателей, которые войдут в итоговый отчёт проверки границы."""
 
     input_file: str
     input_layer: str | None
@@ -43,13 +58,27 @@ class BoundaryReport:
     output_layer: str
 
     def to_dict(self) -> dict[str, object]:
-        """Преобразовать отчёт в структуру для JSON."""
+        """Подготовить отчёт для записи в JSON.
+
+        Параметры: используются поля текущего объекта ``BoundaryReport``.
+        Возвращает: словарь, который можно записать в JSON-файл.
+        Ошибки: самостоятельно ошибок проверки не создаёт.
+        """
 
         return asdict(self)
 
 
 def _crs_code(crs: CRS) -> str:
-    """Вернуть короткое обозначение CRS, сохранив полный текст как запасной вариант."""
+    """Получить понятное обозначение системы координат.
+
+    Параметры:
+        crs: система координат, для которой нужно получить код.
+    Возвращает:
+        Код вида ``EPSG:4326`` или полное текстовое описание, если короткого
+        официального кода нет.
+    Ошибки:
+        Самостоятельно ошибок проверки не создаёт.
+    """
 
     authority = crs.to_authority()
     if authority is not None:
@@ -58,8 +87,21 @@ def _crs_code(crs: CRS) -> str:
 
 
 def _select_gpkg_layer(path: Path, requested_layer: str | None) -> str:
-    """Выбрать слой GeoPackage или запросить у пользователя однозначный выбор."""
+    """Выбрать один слой внутри файла GeoPackage.
 
+    Параметры:
+        path: путь к файлу GeoPackage.
+        requested_layer: название слоя от пользователя или ``None``, если слой
+            не указан.
+    Возвращает:
+        Название единственного или явно указанного слоя.
+    Ошибки:
+        ``BoundaryValidationError``, если файл не открывается, слоёв нет,
+        указанного слоя нет или без участия пользователя нельзя выбрать один
+        слой из нескольких.
+    """
+
+    # Сначала читаем только перечень слоёв, не загружая все геоданные целиком.
     try:
         layers = gpd.list_layers(path)
     except Exception as exc:  # библиотека возвращает разные ошибки для повреждённых файлов
@@ -90,7 +132,18 @@ def _select_gpkg_layer(path: Path, requested_layer: str | None) -> str:
 
 
 def _read_boundary(path: Path, layer: str | None) -> tuple[gpd.GeoDataFrame, str | None]:
-    """Открыть поддерживаемый файл и вернуть данные вместе с выбранным слоем."""
+    """Проверить путь и прочитать исходные геоданные.
+
+    Параметры:
+        path: путь к GeoPackage или GeoJSON.
+        layer: название слоя GeoPackage или ``None``.
+    Возвращает:
+        Таблицу геоданных ``GeoDataFrame`` и название выбранного слоя. Для
+        GeoJSON название слоя возвращается как ``None``.
+    Ошибки:
+        ``BoundaryValidationError``, если файла нет, формат не поддерживается,
+        слой выбран неверно или библиотека не смогла прочитать файл.
+    """
 
     if not path.exists():
         raise BoundaryValidationError(f"Файл границы не найден: '{path}'.")
@@ -112,6 +165,7 @@ def _read_boundary(path: Path, layer: str | None) -> tuple[gpd.GeoDataFrame, str
             "Название слоя можно указывать только для файла GeoPackage."
         )
 
+    # Читаем геоданные только после проверки пути, формата и названия слоя.
     try:
         frame = gpd.read_file(path, layer=selected_layer, engine="pyogrio")
     except Exception as exc:
@@ -125,7 +179,18 @@ def _read_boundary(path: Path, layer: str | None) -> tuple[gpd.GeoDataFrame, str
 def _validate_and_repair(
     frame: gpd.GeoDataFrame,
 ) -> tuple[gpd.GeoDataFrame, int]:
-    """Проверить геометрии и исправить простые ошибки в копии."""
+    """Проверить геометрии и исправить простые ошибки в рабочей копии.
+
+    Параметры:
+        frame: прочитанная таблица геоданных с объектами границы.
+    Возвращает:
+        Копию таблицы с корректными геометриями и количество исправленных
+        объектов.
+    Ошибки:
+        ``BoundaryValidationError``, если слой пуст, система координат не
+        задана, геометрия отсутствует или пуста, тип геометрии не является
+        полигональным либо исправление оказалось небезопасным.
+    """
 
     if frame.empty:
         raise BoundaryValidationError("Слой границы пуст.")
@@ -135,6 +200,7 @@ def _validate_and_repair(
             "Задайте корректную CRS в исходных данных и повторите проверку."
         )
 
+    # Проверяем, что каждый объект действительно содержит полигональную геометрию.
     missing_mask = frame.geometry.isna()
     if missing_mask.any():
         positions = [str(index) for index in frame.index[missing_mask].tolist()]
@@ -157,10 +223,12 @@ def _validate_and_repair(
             "Найдены неподдерживаемые типы: " + ", ".join(types) + "."
         )
 
+    # Все исправления выполняются в копии; исходный файл остаётся неизменным.
     working = frame.copy(deep=True)
     repaired_count = 0
     repaired_geometries: list[BaseGeometry] = []
 
+    # Исправляем только те геометрии, которые библиотека признала некорректными.
     for index, geometry in working.geometry.items():
         if geometry.is_valid:
             repaired_geometries.append(geometry)
@@ -185,8 +253,18 @@ def _validate_and_repair(
 
 
 def _merge_geometries(frame: gpd.GeoDataFrame) -> BaseGeometry:
-    """Объединить проверенные объекты в одну рабочую геометрию."""
+    """Объединить все объекты границы в одну рабочую геометрию.
 
+    Параметры:
+        frame: таблица уже проверенных и при необходимости исправленных объектов.
+    Возвращает:
+        Один полигон или мультиполигон, описывающий всю территорию.
+    Ошибки:
+        ``BoundaryValidationError``, если после объединения получилась пустая,
+        некорректная или неполигональная геометрия.
+    """
+
+    # Объединение нужно, чтобы последующие этапы работали с одной границей территории.
     merged = union_all(frame.geometry.to_numpy())
     if not merged.is_valid:
         merged = make_valid(merged)
@@ -199,8 +277,20 @@ def _merge_geometries(frame: gpd.GeoDataFrame) -> BaseGeometry:
 
 
 def _choose_working_crs(geometry: BaseGeometry, source_crs: CRS) -> CRS:
-    """Однозначно выбрать метрическую WGS 84 / UTM проекцию для всей территории."""
+    """Однозначно выбрать метрическую систему координат WGS 84 / UTM.
 
+    Параметры:
+        geometry: объединённая граница в исходной системе координат.
+        source_crs: исходная система координат границы.
+    Возвращает:
+        Подходящую метрическую систему координат для площади и будущей сетки.
+    Ошибки:
+        ``BoundaryValidationError``, если географическое положение определить
+        нельзя, подходящая зона UTM не найдена или выбор между несколькими
+        зонами неоднозначен.
+    """
+
+    # Для выбора зоны UTM временно переводим рабочую геометрию в широту и долготу.
     try:
         geographic_geometry = gpd.GeoSeries(
             [geometry], crs=source_crs
@@ -217,6 +307,7 @@ def _choose_working_crs(geometry: BaseGeometry, source_crs: CRS) -> CRS:
             "Не удалось определить географическое положение территории."
         )
 
+    # Ищем одну зону UTM, которая целиком содержит исследуемую территорию.
     area = AreaOfInterest(
         west_lon_degree=west,
         south_lat_degree=south,
@@ -253,10 +344,25 @@ def prepare_boundary(
     layer: str | None = None,
     output_dir: str | Path = Path("data/output"),
 ) -> BoundaryReport:
-    """Проверить границу, подготовить рабочую копию и сохранить отчёт."""
+    """Выполнить весь этап подготовки границы от чтения до сохранения.
 
+    Параметры:
+        input_path: путь к исходному GeoPackage или GeoJSON.
+        layer: название слоя GeoPackage; для GeoJSON не используется.
+        output_dir: папка, куда нужно записать рабочую границу и отчёт.
+    Возвращает:
+        ``BoundaryReport`` со сведениями о системах координат, количестве
+        объектов, площади, исправлениях и предупреждениях.
+    Ошибки:
+        ``BoundaryValidationError`` при любой ошибке чтения, проверки,
+        объединения, выбора системы координат или сохранения результата.
+    """
+
+    # 1. Читаем исходный файл и определяем нужный слой.
     path = Path(input_path).expanduser()
     frame, selected_layer = _read_boundary(path, layer)
+
+    # 2. Проверяем геометрии и создаём безопасную рабочую копию.
     working_frame, repaired_count = _validate_and_repair(frame)
 
     feature_count = len(working_frame)
@@ -272,10 +378,14 @@ def prepare_boundary(
             "Исходный файл не изменён."
         )
 
+    # 3. Объединяем все исходные объекты в одну границу территории.
     merged = _merge_geometries(working_frame)
     source_crs = CRS.from_user_input(working_frame.crs)
+
+    # 4. Автоматически выбираем метрическую систему координат.
     working_crs = _choose_working_crs(merged, source_crs)
 
+    # 5. Преобразуем объединённую границу в выбранную метрическую систему.
     prepared = gpd.GeoDataFrame(
         {
             "boundary_id": [1],
@@ -284,6 +394,7 @@ def prepare_boundary(
         geometry=[merged],
         crs=source_crs,
     ).to_crs(working_crs)
+    # 6. Вычисляем площадь: квадратные метры переводим в квадратные километры.
     area_sq_km = float(prepared.geometry.area.iloc[0] / 1_000_000)
     prepared["area_sq_km"] = area_sq_km
 
@@ -292,6 +403,7 @@ def prepare_boundary(
     boundary_output = destination / "working_boundary.gpkg"
     report_output = destination / "boundary_report.json"
 
+    # 7. Сохраняем подготовленную границу отдельным файлом GeoPackage.
     try:
         prepared.to_file(
             boundary_output,
@@ -320,6 +432,7 @@ def prepare_boundary(
         output_layer=OUTPUT_LAYER,
     )
 
+    # 8. Сохраняем краткий текстовый отчёт в формате JSON.
     try:
         report_output.write_text(
             json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n",
