@@ -1,11 +1,11 @@
-"""Точка запуска этапа проверки границы территории.
+"""Точка запуска проверки границы и построения квадратной сетки.
 
 Файл получает параметры, которые пользователь вводит в командной строке:
-путь к границе, необязательное название слоя GeoPackage и папку результатов.
-Он запускает подготовку границы и показывает краткий отчёт на экране.
+путь к границе, название слоя, размеры ячейки и папку результатов. Он запускает
+подготовку границы, строит сетку и показывает два кратких отчёта на экране.
 
-Результат выполнения — код 0 при успехе или код 1 при понятной ошибке. Сами
-геоданные и JSON-отчёт сохраняет модуль ``src.boundary``.
+Результат выполнения — код 0 при успехе или код 1 при понятной ошибке. Файлы
+сохраняют модули ``src.boundary`` и ``src.grid``.
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from pathlib import Path
 import sys
 
 from src.boundary import BoundaryReport, BoundaryValidationError
-from src.workflow import run_boundary_stage
+from src.grid import GridReport, GridValidationError
+from src.workflow import run_boundary_stage, run_grid_stage
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -28,7 +29,7 @@ def _build_parser() -> argparse.ArgumentParser:
     """
 
     parser = argparse.ArgumentParser(
-        description="Проверить и подготовить границу исследуемой территории."
+        description="Проверить границу и построить квадратную сетку."
     )
     parser.add_argument(
         "boundary",
@@ -44,6 +45,20 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("data/output"),
         help="папка результатов (по умолчанию: data/output)",
+    )
+    parser.add_argument(
+        "--cell-size",
+        type=float,
+        help="ручной размер стороны ячейки в метрах",
+    )
+    parser.add_argument(
+        "--recommended-cell-size",
+        type=float,
+        default=500.0,
+        help=(
+            "технически рекомендуемый размер в метрах, если --cell-size не задан "
+            "(по умолчанию: 500)"
+        ),
     )
     return parser
 
@@ -77,30 +92,62 @@ def _print_report(report: BoundaryReport) -> None:
     print(f"Рабочая граница: {report.output_file}")
 
 
+def _print_grid_report(report: GridReport) -> None:
+    """Показать основные результаты построения сетки.
+
+    Параметры:
+        report: готовый отчёт этапа сетки.
+    Возвращает:
+        Ничего; функция выводит понятный текст в терминал.
+    Ошибки:
+        Самостоятельно ошибок проверки не создаёт.
+    """
+
+    print("Квадратная сетка построена.")
+    print(f"Техническая рекомендация: {report.recommended_cell_size_m:g} м")
+    if report.manual_cell_size_m is not None:
+        print(f"Ручной размер пользователя: {report.manual_cell_size_m:g} м")
+    print(f"Использованный размер: {report.used_cell_size_m:g} м")
+    print(
+        "Начало сетки: "
+        f"X = {report.origin_x_m:g} м, Y = {report.origin_y_m:g} м"
+    )
+    print(f"Сохранено ячеек: {report.saved_cell_count}")
+    print(f"Из них граничных: {report.boundary_cell_count}")
+    print(f"Сетка: {report.grid_file}")
+
+
 def main() -> int:
-    """Принять команду пользователя и запустить проверку границы.
+    """Принять команду и запустить проверку границы вместе с сеткой.
 
     Параметры: функция читает параметры из командной строки.
-    Возвращает: 0, если обработка завершилась успешно, или 1, если граница не
-        прошла проверку.
-    Ошибки: ``BoundaryValidationError`` перехватывается и показывается как
-        понятное сообщение; программа не выводит техническую трассировку.
+    Возвращает: 0, если оба этапа завершились успешно, или 1 при ошибке.
+    Ошибки: ошибки границы и сетки перехватываются и показываются понятным
+        сообщением; программа не выводит техническую трассировку.
     """
 
     # Читаем путь, название слоя и папку результатов из команды пользователя.
     args = _build_parser().parse_args()
     try:
-        # Передаём параметры в единственный реализованный этап рабочего процесса.
-        report = run_boundary_stage(
+        # Сначала создаём проверенную рабочую границу.
+        boundary_report = run_boundary_stage(
             args.boundary,
             layer=args.layer,
             output_dir=args.output_dir,
         )
-    except BoundaryValidationError as exc:
-        print(f"Ошибка проверки границы: {exc}", file=sys.stderr)
+        # Сетка использует только результат предыдущего этапа, а не исходный файл.
+        grid_report = run_grid_stage(
+            Path(boundary_report.output_file),
+            manual_cell_size_m=args.cell_size,
+            recommended_cell_size_m=args.recommended_cell_size,
+            output_dir=args.output_dir,
+        )
+    except (BoundaryValidationError, GridValidationError) as exc:
+        print(f"Ошибка обработки: {exc}", file=sys.stderr)
         return 1
 
-    _print_report(report)
+    _print_report(boundary_report)
+    _print_grid_report(grid_report)
     return 0
 
 
