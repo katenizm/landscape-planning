@@ -1,11 +1,12 @@
-"""Точка запуска границы, сетки и независимых тематических проверок.
+"""Точка запуска границы, сетки и проверок исходных данных.
 
 Файл получает параметры, которые пользователь вводит в командной строке:
 путь к границе, нормативным зонам, подготовленному NDVI, названия слоёв, размер
 ячейки и папку результатов. Тематические этапы запускаются только по параметрам.
 
 Результат выполнения — код 0 при успехе или код 1 при понятной ошибке. Файлы
-сохраняют модули ``src.boundary``, ``src.grid``, ``src.standards`` и ``src.ndvi``.
+сохраняют модули из ``src``. Если заданы и зоны, и NDVI, дополнительно
+создаются общий отчёт и карта достаточности. Сценарный балл не рассчитывается.
 """
 
 from __future__ import annotations
@@ -15,11 +16,13 @@ from pathlib import Path
 import sys
 
 from src.boundary import BoundaryReport, BoundaryValidationError
+from src.data_check import DataQualityReport, DataQualityValidationError
 from src.grid import GridReport, GridValidationError
 from src.ndvi import NDVIReport, NDVIValidationError
 from src.standards import NormativeReport, NormativeValidationError
 from src.workflow import (
     run_boundary_stage,
+    run_data_quality_stage,
     run_grid_stage,
     run_ndvi_stage,
     run_normative_stage,
@@ -92,6 +95,14 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=3.0,
         help="рекомендуемое число пикселей по стороне ячейки (по умолчанию: 3)",
+    )
+    parser.add_argument(
+        "--allow-incomplete-data",
+        action="store_true",
+        help=(
+            "явно разрешить будущий сценарный расчёт с неполными "
+            "данными; все причины будут сохранены"
+        ),
     )
     return parser
 
@@ -211,6 +222,31 @@ def _print_ndvi_report(report: NDVIReport) -> None:
     print(f"Сетка с NDVI: {report.output_file}")
 
 
+def _print_data_quality_report(report: DataQualityReport) -> None:
+    """Показать отчёт и путь к карте до любого сценарного расчёта.
+
+    Параметры:
+        report: готовый отчёт общей проверки данных.
+    Возвращает: ничего; функция выводит текст в терминал.
+    Ошибки: самостоятельно ошибок не создаёт.
+    """
+
+    print("Общая проверка достаточности данных завершена.")
+    print(
+        "Готовы без оговорок: "
+        f"{report.ready_without_caveats_cell_count} из {report.total_cell_count} ячеек."
+    )
+    print(f"Без полной нормативной оценки: {report.normative_incomplete_cell_count}")
+    print(f"С недостаточным NDVI: {report.ndvi_incomplete_cell_count}")
+    print(f"Со статусом unclassified: {report.unclassified_cell_count}")
+    print(f"Отчёт: {report.report_file}")
+    print(f"Карта недостаточности: {report.map_file}")
+    print(f"Слой: {report.output_file}")
+    print(f"Таблица: {report.csv_file}")
+    for warning in report.warnings:
+        print(f"- {warning}")
+
+
 def main() -> int:
     """Принять команду и запустить утверждённые этапы по порядку.
 
@@ -229,9 +265,19 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    if args.allow_incomplete_data and (
+        args.normative_zones is None or args.ndvi is None
+    ):
+        print(
+            "Ошибка обработки: --allow-incomplete-data имеет смысл только "
+            "при одновременном запуске нормативной проверки и NDVI.",
+            file=sys.stderr,
+        )
+        return 1
 
     normative_report: NormativeReport | None = None
     ndvi_report: NDVIReport | None = None
+    data_quality_report: DataQualityReport | None = None
     try:
         # Сначала создаём проверенную рабочую границу.
         boundary_report = run_boundary_stage(
@@ -265,11 +311,20 @@ def main() -> int:
                 boundary_path=Path(boundary_report.output_file),
                 output_dir=args.output_dir,
             )
+        if normative_report is not None and ndvi_report is not None:
+            # Общая проверка создаёт отчёт и карту до сценарного этапа.
+            data_quality_report = run_data_quality_stage(
+                normative_report.output_file,
+                ndvi_report.output_file,
+                allow_incomplete_data=args.allow_incomplete_data,
+                output_dir=args.output_dir,
+            )
     except (
         BoundaryValidationError,
         GridValidationError,
         NDVIValidationError,
         NormativeValidationError,
+        DataQualityValidationError,
     ) as exc:
         print(f"Ошибка обработки: {exc}", file=sys.stderr)
         return 1
@@ -280,6 +335,8 @@ def main() -> int:
         _print_ndvi_report(ndvi_report)
     if normative_report is not None:
         _print_normative_report(normative_report)
+    if data_quality_report is not None:
+        _print_data_quality_report(data_quality_report)
     return 0
 
 

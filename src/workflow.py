@@ -1,16 +1,17 @@
 """Связь между точкой запуска и этапами обработки.
 
-Сейчас файл получает пути к границе, нормативным зонам и подготовленному NDVI,
-параметры слоёв и размер ячейки. После границы и сетки тематические этапы NDVI
-и нормативной проверки могут запускаться независимо.
+Файл получает пути к границе, нормативным зонам и NDVI, а также
+параметры этапов. Нормативная проверка и NDVI запускаются независимо,
+после чего их результаты может объединить общая проверка достаточности.
 
-Результаты — ``BoundaryReport``, ``GridReport``, ``NormativeReport`` и
-``NDVIReport``. Другие этапы добавляются только после согласования.
+Результаты — отчёты каждого запущенного этапа. Сценарный балл здесь не
+рассчитывается.
 """
 
 from pathlib import Path
 
 from .boundary import BoundaryReport, prepare_boundary
+from .data_check import DataQualityReport, check_data_quality
 from .grid import GridReport, build_grid
 from .ndvi import NDVIReport, process_ndvi
 from .standards import NormativeReport, run_normative_check
@@ -127,5 +128,32 @@ def run_ndvi_stage(
         boundary_path=boundary_path,
         valid_share_threshold=valid_share_threshold,
         minimum_pixels_per_side=minimum_pixels_per_side,
+        output_dir=output_dir,
+    )
+
+
+def run_data_quality_stage(
+    normative_grid_path: str | Path,
+    ndvi_grid_path: str | Path,
+    *,
+    allow_incomplete_data: bool = False,
+    output_dir: str | Path = Path("data/output"),
+) -> DataQualityReport:
+    """Запустить общую проверку достаточности данных.
+
+    Параметры:
+        normative_grid_path: путь к нормативной сетке.
+        ndvi_grid_path: путь к сетке с показателями NDVI.
+        allow_incomplete_data: явное разрешение работать с неполными данными.
+        output_dir: папка для слоя, таблицы, карты и отчёта.
+    Возвращает: ``DataQualityReport`` с итогом допуска.
+    Ошибки: передаёт выше ``DataQualityValidationError`` из
+        ``src.data_check``.
+    """
+
+    return check_data_quality(
+        normative_grid_path,
+        ndvi_grid_path,
+        allow_incomplete_data=allow_incomplete_data,
         output_dir=output_dir,
     )
