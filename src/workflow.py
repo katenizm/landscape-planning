@@ -4,8 +4,9 @@
 параметры этапов. Нормативная проверка и NDVI запускаются независимо,
 после чего их результаты может объединить общая проверка достаточности.
 
-Результаты — отчёты каждого запущенного этапа. Сценарный балл здесь не
-рассчитывается.
+Результаты — отчёты каждого запущенного этапа. Пробный сценарный расчёт
+принимает готовую нормативную сетку и таблицу четырёх показателей; он не
+извлекает показатели из исходных тематических слоёв.
 """
 
 from pathlib import Path
@@ -14,6 +15,7 @@ from .boundary import BoundaryReport, prepare_boundary
 from .data_check import DataQualityReport, check_data_quality
 from .grid import GridReport, build_grid
 from .ndvi import NDVIReport, process_ndvi
+from .scenarios import ScenarioReport, run_scenario_assessment
 from .standards import NormativeReport, run_normative_check
 
 
@@ -155,5 +157,33 @@ def run_data_quality_stage(
         normative_grid_path,
         ndvi_grid_path,
         allow_incomplete_data=allow_incomplete_data,
+        output_dir=output_dir,
+    )
+
+
+def run_scenario_stage(
+    normative_grid_path: str | Path,
+    indicators_path: str | Path,
+    *,
+    scenario_code: str = "residential",
+    output_dir: str | Path = Path("data/output/scenario_demo"),
+) -> ScenarioReport:
+    """Запустить пробный сценарный расчёт по четырём готовым показателям.
+
+    Параметры:
+        normative_grid_path: готовая нормативная сетка.
+        indicators_path: CSV с четырьмя показателями каждой ячейки.
+        scenario_code: код выбранного сценария.
+        output_dir: папка геоданных, таблицы, отчёта и карты.
+    Возвращает:
+        ``ScenarioReport`` со сводкой пробного расчёта.
+    Ошибки:
+        Передаёт выше ``ScenarioValidationError`` из ``src.scenarios``.
+    """
+
+    return run_scenario_assessment(
+        normative_grid_path,
+        indicators_path,
+        scenario_code=scenario_code,
         output_dir=output_dir,
     )
