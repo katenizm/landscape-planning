@@ -14,6 +14,7 @@ from pathlib import Path
 from .boundary import BoundaryReport, prepare_boundary
 from .data_check import DataQualityReport, check_data_quality
 from .grid import GridReport, build_grid
+from .landscape import LandscapeReport, prepare_landscape_indicators
 from .ndvi import NDVIReport, process_ndvi
 from .scenarios import ScenarioReport, run_scenario_assessment
 from .standards import NormativeReport, run_normative_check
@@ -185,5 +186,51 @@ def run_scenario_stage(
         normative_grid_path,
         indicators_path,
         scenario_code=scenario_code,
+        output_dir=output_dir,
+    )
+
+
+def run_landscape_indicators_stage(
+    normative_grid_path: str | Path,
+    boundary_path: str | Path,
+    dem_path: str | Path,
+    hydrography_path: str | Path,
+    natural_cover_path: str | Path,
+    buildings_path: str | Path,
+    *,
+    natural_class_values: set[int] | list[int] | tuple[int, ...],
+    hydrography_layer: str | None = None,
+    buildings_layer: str | None = None,
+    output_dir: str | Path = Path("data/output"),
+) -> LandscapeReport:
+    """Подготовить четыре показателя из исходных тематических слоёв.
+
+    Параметры:
+        normative_grid_path: готовая нормативная сетка.
+        boundary_path: проверенная рабочая граница.
+        dem_path: цифровая модель рельефа.
+        hydrography_path: векторная гидрография.
+        natural_cover_path: классифицированный растр покрова.
+        buildings_path: полигоны существующих зданий.
+        natural_class_values: коды природных и полуприродных классов.
+        hydrography_layer: слой гидрографии GeoPackage или ``None``.
+        buildings_layer: слой зданий GeoPackage или ``None``.
+        output_dir: папка результатов этапа.
+    Возвращает:
+        ``LandscapeReport`` с путями к таблице показателей и отчёту.
+    Ошибки:
+        Передаёт выше ``LandscapeValidationError`` из ``src.landscape``.
+    """
+
+    return prepare_landscape_indicators(
+        normative_grid_path,
+        boundary_path,
+        dem_path,
+        hydrography_path,
+        natural_cover_path,
+        buildings_path,
+        natural_class_values=natural_class_values,
+        hydrography_layer=hydrography_layer,
+        buildings_layer=buildings_layer,
         output_dir=output_dir,
     )

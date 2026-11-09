@@ -5,8 +5,8 @@
 ячейки и папку результатов. Тематические этапы запускаются только по параметрам.
 
 Результат выполнения — код 0 при успехе или код 1 при понятной ошибке. Файлы
-сохраняют модули из ``src``. Если заданы и зоны, и NDVI, дополнительно
-создаются общий отчёт и карта достаточности. Сценарный балл не рассчитывается.
+сохраняют модули из ``src``. Если заданы все тематические слои и сценарий,
+дополнительно рассчитываются четыре показателя, индекс и рекомендуемые режимы.
 """
 
 from __future__ import annotations
@@ -18,14 +18,18 @@ import sys
 from src.boundary import BoundaryReport, BoundaryValidationError
 from src.data_check import DataQualityReport, DataQualityValidationError
 from src.grid import GridReport, GridValidationError
+from src.landscape import LandscapeReport, LandscapeValidationError
 from src.ndvi import NDVIReport, NDVIValidationError
+from src.scenarios import ScenarioReport, ScenarioValidationError, SUPPORTED_SCENARIOS
 from src.standards import NormativeReport, NormativeValidationError
 from src.workflow import (
     run_boundary_stage,
     run_data_quality_stage,
     run_grid_stage,
+    run_landscape_indicators_stage,
     run_ndvi_stage,
     run_normative_stage,
+    run_scenario_stage,
 )
 
 
@@ -104,6 +108,27 @@ def _build_parser() -> argparse.ArgumentParser:
             "данными; все причины будут сохранены"
         ),
     )
+    parser.add_argument(
+        "--scenario",
+        choices=sorted(SUPPORTED_SCENARIOS),
+        help="сценарий освоения для пробного расчёта",
+    )
+    parser.add_argument("--dem", type=Path, help="одноканальная цифровая модель рельефа GeoTIFF")
+    parser.add_argument("--hydrography", type=Path, help="гидрография GeoPackage или GeoJSON")
+    parser.add_argument("--hydrography-layer", help="слой гидрографии внутри GeoPackage")
+    parser.add_argument(
+        "--natural-cover",
+        type=Path,
+        help="классифицированный одноканальный GeoTIFF покрова",
+    )
+    parser.add_argument(
+        "--natural-class",
+        type=int,
+        action="append",
+        help="код природного класса; параметр можно повторить",
+    )
+    parser.add_argument("--buildings", type=Path, help="полигоны зданий GeoPackage или GeoJSON")
+    parser.add_argument("--buildings-layer", help="слой зданий внутри GeoPackage")
     return parser
 
 
@@ -247,6 +272,45 @@ def _print_data_quality_report(report: DataQualityReport) -> None:
         print(f"- {warning}")
 
 
+def _print_landscape_report(report: LandscapeReport) -> None:
+    """Показать результат подготовки четырёх показателей.
+
+    Параметры:
+        report: отчёт по рельефу, гидрографии, покрову и застройке.
+    Возвращает: ничего; функция печатает понятную сводку.
+    Ошибки: самостоятельно ошибок не создаёт.
+    """
+
+    print("Четыре показателя ландшафтной чувствительности подготовлены.")
+    print(
+        "Полные показатели: "
+        f"{report.calculated_cell_count} из "
+        f"{report.normatively_permitted_cell_count} допустимых ячеек."
+    )
+    print(f"Таблица показателей: {report.csv_file}")
+    print(f"Геослой показателей: {report.output_file}")
+    for warning in report.warnings:
+        print(f"- {warning}")
+
+
+def _print_scenario_report(report: ScenarioReport) -> None:
+    """Показать итог пробного сценарного расчёта.
+
+    Параметры:
+        report: отчёт с индексом и рекомендуемыми режимами.
+    Возвращает: ничего; функция печатает сводку и пути результатов.
+    Ошибки: самостоятельно ошибок не создаёт.
+    """
+
+    print(f"Пробный сценарный расчёт завершён: {report.scenario_name}.")
+    print(f"Рассчитано ячеек: {report.calculated_cell_count}")
+    print(f"Нормативно исключено: {report.excluded_cell_count}")
+    print(f"Карта: {report.map_file}")
+    print(f"Таблица: {report.csv_file}")
+    for warning in report.warnings:
+        print(f"- {warning}")
+
+
 def main() -> int:
     """Принять команду и запустить утверждённые этапы по порядку.
 
@@ -275,9 +339,54 @@ def main() -> int:
         )
         return 1
 
+    scenario_arguments = {
+        "--scenario": args.scenario,
+        "--normative-zones": args.normative_zones,
+        "--dem": args.dem,
+        "--hydrography": args.hydrography,
+        "--natural-cover": args.natural_cover,
+        "--natural-class": args.natural_class,
+        "--buildings": args.buildings,
+    }
+    scenario_requested = any(
+        value is not None
+        for value in [
+            args.scenario,
+            args.dem,
+            args.hydrography,
+            args.natural_cover,
+            args.natural_class,
+            args.buildings,
+            args.hydrography_layer,
+            args.buildings_layer,
+        ]
+    )
+    if scenario_requested:
+        missing_scenario_arguments = [
+            name
+            for name, value in scenario_arguments.items()
+            if value is None or value == []
+        ]
+        if missing_scenario_arguments:
+            print(
+                "Ошибка обработки: для полного сценарного запуска не хватает: "
+                + ", ".join(missing_scenario_arguments)
+                + ".",
+                file=sys.stderr,
+            )
+            return 1
+    if args.hydrography_layer is not None and args.hydrography is None:
+        print("Ошибка обработки: --hydrography-layer требует --hydrography.", file=sys.stderr)
+        return 1
+    if args.buildings_layer is not None and args.buildings is None:
+        print("Ошибка обработки: --buildings-layer требует --buildings.", file=sys.stderr)
+        return 1
+
     normative_report: NormativeReport | None = None
     ndvi_report: NDVIReport | None = None
     data_quality_report: DataQualityReport | None = None
+    landscape_report: LandscapeReport | None = None
+    scenario_report: ScenarioReport | None = None
     try:
         # Сначала создаём проверенную рабочую границу.
         boundary_report = run_boundary_stage(
@@ -319,12 +428,35 @@ def main() -> int:
                 allow_incomplete_data=args.allow_incomplete_data,
                 output_dir=args.output_dir,
             )
+        if args.scenario is not None and normative_report is not None:
+            # Сначала получаем четыре показателя только для допустимых ячеек.
+            landscape_report = run_landscape_indicators_stage(
+                normative_report.output_file,
+                boundary_report.output_file,
+                args.dem,
+                args.hydrography,
+                args.natural_cover,
+                args.buildings,
+                natural_class_values=args.natural_class,
+                hydrography_layer=args.hydrography_layer,
+                buildings_layer=args.buildings_layer,
+                output_dir=args.output_dir,
+            )
+            # Затем готовая таблица передаётся в существующий сценарный расчёт.
+            scenario_report = run_scenario_stage(
+                normative_report.output_file,
+                landscape_report.csv_file,
+                scenario_code=args.scenario,
+                output_dir=args.output_dir,
+            )
     except (
         BoundaryValidationError,
         GridValidationError,
         NDVIValidationError,
         NormativeValidationError,
         DataQualityValidationError,
+        LandscapeValidationError,
+        ScenarioValidationError,
     ) as exc:
         print(f"Ошибка обработки: {exc}", file=sys.stderr)
         return 1
@@ -337,6 +469,10 @@ def main() -> int:
         _print_normative_report(normative_report)
     if data_quality_report is not None:
         _print_data_quality_report(data_quality_report)
+    if landscape_report is not None:
+        _print_landscape_report(landscape_report)
+    if scenario_report is not None:
+        _print_scenario_report(scenario_report)
     return 0
 
 

@@ -15,9 +15,12 @@ from pathlib import Path
 import sys
 
 import geopandas as gpd
-import pandas as pd
-from shapely.geometry import box
+import numpy as np
+import rasterio
+from rasterio.transform import from_origin
+from shapely.geometry import LineString, box
 
+from src.landscape import LandscapeValidationError
 from src.osm_boundary import (
     OSMBoundaryError,
     OSMSelectionRequired,
@@ -27,7 +30,12 @@ from src.osm_boundary import (
     search_osm_boundaries,
 )
 from src.scenarios import ScenarioValidationError
-from src.workflow import run_grid_stage, run_normative_stage, run_scenario_stage
+from src.workflow import (
+    run_grid_stage,
+    run_landscape_indicators_stage,
+    run_normative_stage,
+    run_scenario_stage,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -70,13 +78,15 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _create_scenario_demo_inputs(output_directory: Path) -> tuple[Path, Path, Path]:
+def _create_scenario_demo_inputs(
+    output_directory: Path,
+) -> tuple[Path, Path, Path, Path, Path, Path]:
     """Создать маленький явно искусственный набор для сквозной проверки.
 
     Параметры:
         output_directory: отдельная папка демонстрационного запуска.
     Возвращает:
-        Пути к рабочей границе, нормативным зонам и таблице показателей.
+        Пути к границе, зонам, DEM, гидрографии, покрову и зданиям.
     Ошибки:
         Ошибки GeoPandas или Pandas означают, что демонстрационные файлы не
         удалось сохранить; они будут показаны пользователю верхним уровнем.
@@ -89,7 +99,10 @@ def _create_scenario_demo_inputs(output_directory: Path) -> tuple[Path, Path, Pa
     inputs_directory.mkdir(parents=True, exist_ok=True)
     boundary_path = inputs_directory / "working_boundary.gpkg"
     zones_path = inputs_directory / "normative_zones.gpkg"
-    indicators_path = inputs_directory / "landscape_indicators.csv"
+    dem_path = inputs_directory / "dem.tif"
+    hydrography_path = inputs_directory / "hydrography.gpkg"
+    natural_cover_path = inputs_directory / "natural_cover.tif"
+    buildings_path = inputs_directory / "buildings.gpkg"
 
     # Искусственная территория состоит ровно из четырёх квадратов 500 × 500 м.
     territory = box(500_000, 5_700_000, 501_000, 5_701_000)
@@ -129,24 +142,76 @@ def _create_scenario_demo_inputs(output_directory: Path) -> tuple[Path, Path, Pa
         engine="pyogrio",
     )
 
-    # Значения подобраны только для прохождения разных классов индекса.
-    indicators = pd.DataFrame(
-        {
-            "cell_id": [
-                "r000001_c000001",
-                "r000001_c000002",
-                "r000002_c000001",
-                "r000002_c000002",
-            ],
-            "slope_degrees": [2.0, 8.0, 14.0, 18.0],
-            "hydro_distance_m": [900.0, 600.0, 300.0, 100.0],
-            "natural_cover_share": [0.10, 0.40, 0.70, 0.90],
-            "development_distance_m": [100.0, 400.0, 700.0, 900.0],
-            "data_note": ["ИСКУССТВЕННЫЕ ДАННЫЕ, НЕ БАЙКАЛЬСК"] * 4,
-        }
+    # Искусственная DEM — наклонная поверхность с шагом высоты 10 м на 100 м.
+    dem_values = np.tile(np.arange(10, dtype="float32") * 10.0, (10, 1))
+    raster_transform = from_origin(500_000, 5_701_000, 100, 100)
+    with rasterio.open(
+        dem_path,
+        "w",
+        driver="GTiff",
+        height=10,
+        width=10,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32648",
+        transform=raster_transform,
+        nodata=-9999.0,
+    ) as destination:
+        destination.write(dem_values, 1)
+
+    # Класс 1 обозначает искусственный природный покров, класс 2 — иной.
+    cover_values = np.full((10, 10), 2, dtype="int16")
+    cover_values[:, :3] = 1
+    cover_values[:7, 3:5] = 1
+    cover_values[:8, 5:8] = 1
+    with rasterio.open(
+        natural_cover_path,
+        "w",
+        driver="GTiff",
+        height=10,
+        width=10,
+        count=1,
+        dtype="int16",
+        crs="EPSG:32648",
+        transform=raster_transform,
+        nodata=-1,
+    ) as destination:
+        destination.write(cover_values, 1)
+
+    # Линия гидрографии и два здания позволяют вычислить реальные расстояния.
+    hydrography = gpd.GeoDataFrame(
+        {"demo_note": ["ИСКУССТВЕННАЯ ГИДРОГРАФИЯ"]},
+        geometry=[LineString([(499_900, 5_700_250), (501_100, 5_700_250)])],
+        crs="EPSG:32648",
     )
-    indicators.to_csv(indicators_path, index=False)
-    return boundary_path, zones_path, indicators_path
+    hydrography.to_file(
+        hydrography_path,
+        layer="hydrography",
+        driver="GPKG",
+        engine="pyogrio",
+    )
+    buildings = gpd.GeoDataFrame(
+        {"demo_note": ["ИСКУССТВЕННОЕ ЗДАНИЕ 1", "ИСКУССТВЕННОЕ ЗДАНИЕ 2"]},
+        geometry=[
+            box(500_050, 5_700_050, 500_150, 5_700_150),
+            box(500_800, 5_700_750, 500_900, 5_700_850),
+        ],
+        crs="EPSG:32648",
+    )
+    buildings.to_file(
+        buildings_path,
+        layer="buildings",
+        driver="GPKG",
+        engine="pyogrio",
+    )
+    return (
+        boundary_path,
+        zones_path,
+        dem_path,
+        hydrography_path,
+        natural_cover_path,
+        buildings_path,
+    )
 
 
 def _write_baikalsk_readiness(output_directory: Path) -> Path:
@@ -204,11 +269,17 @@ def _run_scenario_demo(output_directory: Path) -> None:
     """
 
     scenario_directory = output_directory / "scenario_demo"
-    boundary_path, zones_path, indicators_path = _create_scenario_demo_inputs(
-        scenario_directory
-    )
+    (
+        boundary_path,
+        zones_path,
+        dem_path,
+        hydrography_path,
+        natural_cover_path,
+        buildings_path,
+    ) = _create_scenario_demo_inputs(scenario_directory)
     grid_directory = scenario_directory / "grid_stage"
     normative_directory = scenario_directory / "normative_stage"
+    landscape_directory = scenario_directory / "landscape_stage"
     result_directory = scenario_directory / "result"
 
     grid_report = run_grid_stage(
@@ -223,9 +294,21 @@ def _run_scenario_demo(output_directory: Path) -> None:
         boundary_path=boundary_path,
         output_dir=normative_directory,
     )
+    landscape_report = run_landscape_indicators_stage(
+        normative_report.output_file,
+        boundary_path,
+        dem_path,
+        hydrography_path,
+        natural_cover_path,
+        buildings_path,
+        natural_class_values=[1],
+        hydrography_layer="hydrography",
+        buildings_layer="buildings",
+        output_dir=landscape_directory,
+    )
     scenario_report = run_scenario_stage(
         normative_report.output_file,
-        indicators_path,
+        landscape_report.csv_file,
         scenario_code="residential",
         output_dir=result_directory,
     )
@@ -237,6 +320,7 @@ def _run_scenario_demo(output_directory: Path) -> None:
     print(f"Всего ячеек: {scenario_report.total_cell_count}")
     print(f"Рассчитано допустимых ячеек: {scenario_report.calculated_cell_count}")
     print(f"Исключено нормативно: {scenario_report.excluded_cell_count}")
+    print(f"Показатели из исходных слоёв: {landscape_report.csv_file}")
     for mode, count in scenario_report.recommended_mode_counts.items():
         print(f"- {mode}: {count}")
     print(f"Карта: {scenario_report.map_file}")
@@ -278,7 +362,13 @@ def main() -> int:
     if arguments.scenario_demo_only:
         try:
             _run_scenario_demo(arguments.output_dir)
-        except (OSMBoundaryError, ScenarioValidationError, OSError, ValueError) as exc:
+        except (
+            OSMBoundaryError,
+            LandscapeValidationError,
+            ScenarioValidationError,
+            OSError,
+            ValueError,
+        ) as exc:
             print(f"Ошибка демонстрационного сценария: {exc}", file=sys.stderr)
             return 1
         return 0
