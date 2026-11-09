@@ -1,11 +1,11 @@
-"""Точка запуска проверки границы и построения квадратной сетки.
+"""Точка запуска границы, квадратной сетки и нормативной проверки.
 
 Файл получает параметры, которые пользователь вводит в командной строке:
-путь к границе, название слоя, размеры ячейки и папку результатов. Он запускает
-подготовку границы, строит сетку и показывает два кратких отчёта на экране.
+путь к границе, нормативным зонам, названия слоёв, размер ячейки и папку
+результатов. Этап нормативной проверки запускается, если передан путь к зонам.
 
 Результат выполнения — код 0 при успехе или код 1 при понятной ошибке. Файлы
-сохраняют модули ``src.boundary`` и ``src.grid``.
+сохраняют модули ``src.boundary``, ``src.grid`` и ``src.standards``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,8 @@ import sys
 
 from src.boundary import BoundaryReport, BoundaryValidationError
 from src.grid import GridReport, GridValidationError
-from src.workflow import run_boundary_stage, run_grid_stage
+from src.standards import NormativeReport, NormativeValidationError
+from src.workflow import run_boundary_stage, run_grid_stage, run_normative_stage
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -29,7 +30,7 @@ def _build_parser() -> argparse.ArgumentParser:
     """
 
     parser = argparse.ArgumentParser(
-        description="Проверить границу и построить квадратную сетку."
+        description="Проверить границу, построить сетку и оценить нормативные зоны."
     )
     parser.add_argument(
         "boundary",
@@ -59,6 +60,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "технически рекомендуемый размер в метрах, если --cell-size не задан "
             "(по умолчанию: 500)"
         ),
+    )
+    parser.add_argument(
+        "--normative-zones",
+        type=Path,
+        help="путь к нормативным зонам GeoPackage или GeoJSON",
+    )
+    parser.add_argument(
+        "--normative-layer",
+        help="название слоя нормативных зон внутри GeoPackage",
     )
     return parser
 
@@ -117,17 +127,54 @@ def _print_grid_report(report: GridReport) -> None:
     print(f"Сетка: {report.grid_file}")
 
 
+def _print_normative_report(report: NormativeReport) -> None:
+    """Показать основные результаты нормативной проверки.
+
+    Параметры:
+        report: готовый нормативный отчёт.
+    Возвращает:
+        Ничего; функция выводит краткий понятный текст.
+    Ошибки:
+        Самостоятельно ошибок проверки не создаёт.
+    """
+
+    print("Нормативная проверка завершена.")
+    print(f"Исходных зон: {report.input_zone_count}")
+    print(f"Полигональных контуров: {report.contour_count}")
+    print(
+        "Оценено ячеек: "
+        f"{report.assessed_cell_count} из {report.total_cell_count}"
+    )
+    print("Количество ячеек по итоговому статусу:")
+    for status, count in sorted(report.status_cell_counts.items()):
+        print(f"- {status}: {count}")
+    if report.warnings:
+        print("Предупреждения нормативной проверки:")
+        for warning in report.warnings:
+            print(f"- {warning}")
+    print(f"Нормативная сетка: {report.output_file}")
+
+
 def main() -> int:
-    """Принять команду и запустить проверку границы вместе с сеткой.
+    """Принять команду и запустить утверждённые этапы по порядку.
 
     Параметры: функция читает параметры из командной строки.
-    Возвращает: 0, если оба этапа завершились успешно, или 1 при ошибке.
-    Ошибки: ошибки границы и сетки перехватываются и показываются понятным
-        сообщением; программа не выводит техническую трассировку.
+    Возвращает: 0, если запрошенные этапы завершились успешно, или 1 при ошибке.
+    Ошибки: ошибки этапов показываются понятным сообщением без технической
+        трассировки.
     """
 
     # Читаем путь, название слоя и папку результатов из команды пользователя.
     args = _build_parser().parse_args()
+    if args.normative_layer is not None and args.normative_zones is None:
+        print(
+            "Ошибка обработки: --normative-layer можно использовать только "
+            "вместе с --normative-zones.",
+            file=sys.stderr,
+        )
+        return 1
+
+    normative_report: NormativeReport | None = None
     try:
         # Сначала создаём проверенную рабочую границу.
         boundary_report = run_boundary_stage(
@@ -142,12 +189,27 @@ def main() -> int:
             recommended_cell_size_m=args.recommended_cell_size,
             output_dir=args.output_dir,
         )
-    except (BoundaryValidationError, GridValidationError) as exc:
+        if args.normative_zones is not None:
+            # Нормативный этап использует готовые сетку и рабочую границу.
+            normative_report = run_normative_stage(
+                args.normative_zones,
+                zones_layer=args.normative_layer,
+                grid_path=Path(grid_report.grid_file),
+                boundary_path=Path(boundary_report.output_file),
+                output_dir=args.output_dir,
+            )
+    except (
+        BoundaryValidationError,
+        GridValidationError,
+        NormativeValidationError,
+    ) as exc:
         print(f"Ошибка обработки: {exc}", file=sys.stderr)
         return 1
 
     _print_report(boundary_report)
     _print_grid_report(grid_report)
+    if normative_report is not None:
+        _print_normative_report(normative_report)
     return 0
 
 

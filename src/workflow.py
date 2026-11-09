@@ -1,16 +1,18 @@
 """Связь между точкой запуска и этапами обработки.
 
-Сейчас файл получает путь к границе, параметры слоя и размеры ячейки. Сначала
-он запускает проверку границы, а затем передаёт её рабочую копию модулю сетки.
+Сейчас файл получает пути к границе и нормативным зонам, параметры слоёв и
+размер ячейки. Этапы запускаются последовательно: граница, сетка, нормативная
+проверка.
 
-Результаты — объекты ``BoundaryReport`` и ``GridReport``. Другие этапы будут
-добавляться только после отдельного согласования.
+Результаты — объекты ``BoundaryReport``, ``GridReport`` и ``NormativeReport``.
+Другие этапы будут добавляться только после отдельного согласования.
 """
 
 from pathlib import Path
 
 from .boundary import BoundaryReport, prepare_boundary
 from .grid import GridReport, build_grid
+from .standards import NormativeReport, run_normative_check
 
 
 def run_boundary_stage(
@@ -59,5 +61,36 @@ def run_grid_stage(
         boundary_path,
         manual_cell_size_m=manual_cell_size_m,
         recommended_cell_size_m=recommended_cell_size_m,
+        output_dir=output_dir,
+    )
+
+
+def run_normative_stage(
+    zones_path: str | Path,
+    *,
+    zones_layer: str | None = None,
+    grid_path: str | Path,
+    boundary_path: str | Path,
+    output_dir: str | Path = Path("data/output"),
+) -> NormativeReport:
+    """Запустить нормативную проверку готовой сетки.
+
+    Параметры:
+        zones_path: путь к нормативным зонам.
+        zones_layer: название слоя GeoPackage или ``None``.
+        grid_path: путь к квадратной сетке.
+        boundary_path: путь к рабочей границе.
+        output_dir: папка для нормативной сетки и отчёта.
+    Возвращает:
+        ``NormativeReport`` со сводными результатами проверки.
+    Ошибки:
+        Передаёт выше ``NormativeValidationError`` из ``src.standards``.
+    """
+
+    return run_normative_check(
+        zones_path,
+        zones_layer=zones_layer,
+        grid_path=grid_path,
+        boundary_path=boundary_path,
         output_dir=output_dir,
     )
