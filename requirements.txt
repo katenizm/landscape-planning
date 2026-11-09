@@ -3,3 +3,5 @@ pyogrio==0.13.0
 pyproj==3.7.2
 shapely==2.2.0
 pytest==9.2.0
+matplotlib==3.11.2
+certifi==2026.10.23
