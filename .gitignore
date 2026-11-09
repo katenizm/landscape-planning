@@ -1,0 +1,19 @@
+# Python virtual environment
+.venv/
+
+# Python temporary and cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Project data: keep the folders in the project, ignore their contents
+/data/input/**
+!/data/input/.gitkeep
+/data/output/**
+!/data/output/.gitkeep
