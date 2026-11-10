@@ -228,6 +228,17 @@ data/input/baikal_boundary.gpkg
 - `--normative-zones data/input/normative_zones.gpkg` — путь к файлу нормативных зон;
 - `--normative-layer zones` — название нужного слоя внутри GeoPackage.
 
+Программа различает два типа нормативных слоёв:
+
+- `complete_zoning` — сплошное нормативное зонирование; пробел покрытия означает недостаток данных `not_assessed`;
+- `restrictions_only` — полный реестр ограничений; вне найденных зон используется состояние `no_known_restrictions`, и территория зонируется по ландшафтной чувствительности. Это не юридический статус `allowed`.
+
+Для слоя ЗОУИТ НСПД текущей апробации используется второй режим:
+
+```bash
+.venv/bin/python main.py data/input/baikalsk_osm_boundary.gpkg --layer osm_boundary --cell-size 500 --normative-zones data/input/normative_zones_housing.gpkg --normative-layer zones --normative-coverage-mode restrictions_only
+```
+
 Если файл нормативных зон — GeoJSON, параметр `--normative-layer` не нужен.
 
 Для обработки подготовленного NDVI добавьте путь к GeoTIFF:

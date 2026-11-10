@@ -84,6 +84,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="название слоя нормативных зон внутри GeoPackage",
     )
     parser.add_argument(
+        "--normative-coverage-mode",
+        choices=["complete_zoning", "restrictions_only"],
+        default="complete_zoning",
+        help=(
+            "тип нормативного слоя: сплошное зонирование или полный реестр "
+            "ограничений (по умолчанию: complete_zoning)"
+        ),
+    )
+    parser.add_argument(
         "--ndvi",
         type=Path,
         help="путь к одному подготовленному одноканальному GeoTIFF NDVI",
@@ -418,6 +427,7 @@ def main() -> int:
                 zones_layer=args.normative_layer,
                 grid_path=Path(grid_report.grid_file),
                 boundary_path=Path(boundary_report.output_file),
+                coverage_mode=args.normative_coverage_mode,
                 output_dir=args.output_dir,
             )
         if normative_report is not None and ndvi_report is not None:

@@ -17,7 +17,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import LineString, box
 
 from src.grid import build_grid
-from src.landscape import prepare_landscape_indicators
+from src.landscape import _permitted, prepare_landscape_indicators
 from src.standards import run_normative_check
 
 
@@ -50,6 +50,25 @@ def _write_raster(
         nodata=nodata,
     ) as destination:
         destination.write(values, 1)
+
+
+def test_area_without_known_restrictions_is_permitted_for_indicators() -> None:
+    """Проверить допуск ячейки без известных нормативных ограничений.
+
+    Параметры: функция не принимает параметры.
+    Возвращает: ничего; проверяется нормативная ветка перед показателями.
+    Ошибки: тест падает, если отсутствие известных ограничений ошибочно
+        блокирует расчёт ландшафтной чувствительности.
+    """
+
+    row = {
+        "norm_status": "no_known_restrictions",
+        "prohibited_share": 0.0,
+        "unclassified_share": 0.0,
+        "not_assessed_share": 0.0,
+    }
+
+    assert _permitted(row)
 
 
 def _prepare_inputs(

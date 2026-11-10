@@ -24,6 +24,7 @@ from shapely.geometry.base import BaseGeometry
 
 SUPPORTED_SUFFIXES = {".gpkg", ".geojson", ".json"}
 ALLOWED_STATUSES = {"allowed", "conditional", "prohibited", "unclassified"}
+COVERAGE_MODES = {"complete_zoning", "restrictions_only"}
 REQUIRED_ZONE_FIELDS = {"zone_id", "status_code", "source"}
 POLYGON_TYPES = {"Polygon", "MultiPolygon"}
 GRID_LAYER = "grid"
@@ -43,6 +44,8 @@ class NormativeReport:
     zones_layer: str | None
     grid_file: str
     working_crs: str
+    coverage_mode: str
+    uncovered_area_interpretation: str
     input_zone_count: int
     contour_count: int
     repaired_zone_count: int
@@ -414,12 +417,14 @@ def _union_or_empty(geometries: list[BaseGeometry]) -> BaseGeometry:
 def _assess_one_cell(
     calculation_geometry: BaseGeometry,
     influences: list[dict[str, object]],
+    coverage_mode: str,
 ) -> dict[str, object]:
     """Рассчитать нормативные показатели одной ячейки.
 
     Параметры:
         calculation_geometry: часть квадрата внутри исследуемой территории.
         influences: области влияния всех затронувших ячейку зон.
+        coverage_mode: способ трактовки площади вне нормативных зон.
     Возвращает:
         Итоговый статус, пять долей и JSON-список идентификаторов с источниками.
     Ошибки:
@@ -452,7 +457,10 @@ def _assess_one_cell(
     stronger_known_area = _union_or_empty([prohibited_area, conditional_area_raw])
     allowed_area = allowed_area_raw.difference(stronger_known_area)
 
-    # Неоценённая площадь — остаток без влияния любой нормативной зоны.
+    # Остаток без зон имеет разный смысл для двух типов исходного слоя.
+    # В сплошном зонировании это пробел данных. В полном реестре ограничений
+    # отсутствие зоны означает отсутствие известного ограничения и позволяет
+    # перейти к ландшафтной оценке, не называя участок нормативно разрешённым.
     all_influence_area = _union_or_empty(
         [
             prohibited_area,
@@ -461,12 +469,21 @@ def _assess_one_cell(
             unclassified_area,
         ]
     )
-    not_assessed_area = calculation_geometry.difference(all_influence_area)
+    uncovered_area = calculation_geometry.difference(all_influence_area)
+    if coverage_mode == "restrictions_only":
+        no_known_restrictions_area = uncovered_area
+        not_assessed_area = GeometryCollection()
+    else:
+        no_known_restrictions_area = GeometryCollection()
+        not_assessed_area = uncovered_area
 
     prohibited_share = prohibited_area.area / calculation_area
     conditional_share = conditional_area.area / calculation_area
     allowed_share = allowed_area.area / calculation_area
     unclassified_share = unclassified_area.area / calculation_area
+    no_known_restrictions_share = (
+        no_known_restrictions_area.area / calculation_area
+    )
     not_assessed_share = not_assessed_area.area / calculation_area
 
     if prohibited_area.area > 0:
@@ -477,6 +494,8 @@ def _assess_one_cell(
         norm_status = "allowed"
     elif unclassified_area.area > 0:
         norm_status = "unclassified"
+    elif no_known_restrictions_area.area > 0:
+        norm_status = "no_known_restrictions"
     else:
         norm_status = "not_assessed"
 
@@ -490,6 +509,9 @@ def _assess_one_cell(
         "conditional_share": min(1.0, conditional_share),
         "allowed_share": min(1.0, allowed_share),
         "unclassified_share": min(1.0, unclassified_share),
+        "no_known_restrictions_share": min(
+            1.0, no_known_restrictions_share
+        ),
         "not_assessed_share": min(1.0, not_assessed_share),
         "zone_refs": json.dumps(zone_references, ensure_ascii=False),
     }
@@ -499,6 +521,7 @@ def _assess_grid(
     grid_data: gpd.GeoDataFrame,
     territory: BaseGeometry,
     contours: gpd.GeoDataFrame,
+    coverage_mode: str,
 ) -> tuple[gpd.GeoDataFrame, set[str]]:
     """Сопоставить контуры зонам сетки и рассчитать все ячейки.
 
@@ -506,6 +529,7 @@ def _assess_grid(
         grid_data: копия полной квадратной сетки.
         territory: рабочая граница территории.
         contours: отдельные контуры нормативных зон в системе сетки.
+        coverage_mode: способ трактовки площади вне нормативных зон.
     Возвращает:
         Сетку с нормативными полями и множество ``zone_id``, которые реально
         затронули расчётную территорию.
@@ -559,6 +583,7 @@ def _assess_grid(
         _assess_one_cell(
             calculation_geometries[position],
             influences_by_position[position],
+            coverage_mode,
         )
         for position in range(len(grid_data))
     ]
@@ -575,6 +600,7 @@ def run_normative_check(
     zones_layer: str | None = None,
     grid_path: str | Path = Path("data/output/grid.gpkg"),
     boundary_path: str | Path = Path("data/output/working_boundary.gpkg"),
+    coverage_mode: str = "complete_zoning",
     output_dir: str | Path = Path("data/output"),
 ) -> NormativeReport:
     """Выполнить нормативную проверку всей квадратной сетки.
@@ -584,6 +610,8 @@ def run_normative_check(
         zones_layer: название слоя GeoPackage или ``None``.
         grid_path: путь к готовой квадратной сетке.
         boundary_path: путь к проверенной рабочей границе.
+        coverage_mode: ``complete_zoning`` для сплошного зонирования или
+            ``restrictions_only`` для полного реестра ограничений.
         output_dir: папка для нормативной сетки и отчёта.
     Возвращает:
         ``NormativeReport`` со сводными показателями проверки.
@@ -595,6 +623,12 @@ def run_normative_check(
     input_zones = Path(zones_path).expanduser()
     input_grid = Path(grid_path).expanduser()
     input_boundary = Path(boundary_path).expanduser()
+
+    if coverage_mode not in COVERAGE_MODES:
+        raise NormativeValidationError(
+            "Неизвестный режим нормативного покрытия. Используйте "
+            "complete_zoning или restrictions_only."
+        )
 
     zones_data, selected_layer = _read_zones(input_zones, zones_layer)
     working_zones, repaired_count = _validate_and_repair_zones(zones_data)
@@ -619,6 +653,7 @@ def run_normative_check(
         grid_data,
         territory,
         contours,
+        coverage_mode,
     )
 
     warnings: list[str] = []
@@ -632,6 +667,12 @@ def run_normative_check(
         warnings.append(
             "Нормативные зоны, не затронувшие расчётную территорию: "
             f"{zones_outside_count}."
+        )
+    if coverage_mode == "restrictions_only":
+        warnings.append(
+            "Слой трактуется как полный реестр ограничений: площадь вне зон "
+            "имеет состояние no_known_restrictions и передаётся в "
+            "ландшафтный расчёт. Это не равнозначно юридическому allowed."
         )
 
     output_directory = Path(output_dir)
@@ -664,6 +705,12 @@ def run_normative_check(
         zones_layer=selected_layer,
         grid_file=str(input_grid.resolve()),
         working_crs=_crs_code(grid_crs),
+        coverage_mode=coverage_mode,
+        uncovered_area_interpretation=(
+            "no_known_restrictions"
+            if coverage_mode == "restrictions_only"
+            else "not_assessed"
+        ),
         input_zone_count=input_zone_count,
         contour_count=len(contours),
         repaired_zone_count=repaired_count,

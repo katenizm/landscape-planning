@@ -325,7 +325,7 @@ def _combine_results(norm_status: str, landscape_mode: str) -> str:
         ``ScenarioValidationError`` при неожиданном допустимом статусе.
     """
 
-    if norm_status == "allowed":
+    if norm_status in {"allowed", "no_known_restrictions"}:
         return landscape_mode
     if norm_status == "conditional":
         if landscape_mode == "preservation":
@@ -378,7 +378,11 @@ def _calculate_cells(
             result.at[row_index, "scenario_data_status"] = "normative_data_missing"
             result.at[row_index, "recommended_mode"] = "normative_data_missing"
             continue
-        if norm_status not in {"allowed", "conditional"}:
+        if norm_status not in {
+            "allowed",
+            "conditional",
+            "no_known_restrictions",
+        }:
             result.at[row_index, "scenario_data_status"] = "normative_review_required"
             result.at[row_index, "recommended_mode"] = "normative_review_required"
             continue
@@ -536,7 +540,9 @@ def run_scenario_assessment(
         indicators_file=str(indicator_table_path.resolve()),
         total_cell_count=len(result),
         normatively_permitted_cell_count=int(
-            result["norm_status"].isin(["allowed", "conditional"]).sum()
+            result["norm_status"].isin(
+                ["allowed", "conditional", "no_known_restrictions"]
+            ).sum()
         ),
         calculated_cell_count=int((status == "calculated").sum()),
         excluded_cell_count=int((status == "normatively_prohibited").sum()),

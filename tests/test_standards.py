@@ -305,3 +305,44 @@ def test_uncovered_cell_is_not_assessed(tmp_path: Path) -> None:
     assert json.loads(cell["zone_refs"]) == []
     assert report.zones_touching_territory_count == 0
     assert report.warnings
+
+
+def test_restrictions_registry_sends_uncovered_area_to_landscape_stage(
+    tmp_path: Path,
+) -> None:
+    """Проверить трактовку полного реестра нормативных ограничений.
+
+    Параметры: ``tmp_path`` — временная папка Pytest.
+    Возвращает: ничего; проверяется отдельное состояние территории без
+        известных ограничений и отсутствие ложного статуса ``allowed``.
+    Ошибки: тест падает, если свободная от зон площадь становится
+        ``not_assessed`` или юридически разрешённой без основания.
+    """
+
+    boundary_path, grid_path = _prepare_grid(
+        tmp_path,
+        box(500_000, 5_700_000, 500_500, 5_700_500),
+    )
+    zones_path = tmp_path / "zones.gpkg"
+    _write_zones(
+        zones_path,
+        [box(510_000, 5_710_000, 510_500, 5_710_500)],
+        ["conditional"],
+    )
+
+    report = run_normative_check(
+        zones_path,
+        zones_layer="zones",
+        grid_path=grid_path,
+        boundary_path=boundary_path,
+        coverage_mode="restrictions_only",
+        output_dir=tmp_path,
+    )
+    cell = _read_result(tmp_path).iloc[0]
+
+    assert cell["norm_status"] == "no_known_restrictions"
+    assert cell["no_known_restrictions_share"] == pytest.approx(1.0)
+    assert cell["allowed_share"] == pytest.approx(0.0)
+    assert cell["not_assessed_share"] == pytest.approx(0.0)
+    assert report.coverage_mode == "restrictions_only"
+    assert report.uncovered_area_interpretation == "no_known_restrictions"

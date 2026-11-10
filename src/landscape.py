@@ -427,13 +427,15 @@ def _permitted(row) -> bool:
     Параметры:
         row: строка нормативной сетки.
     Возвращает:
-        ``True`` только для полностью проверенной allowed/conditional ячейки.
+        ``True`` для ячейки без известных ограничений либо для полностью
+        проверенной allowed/conditional ячейки.
     Ошибки: самостоятельно ошибок не создаёт.
     """
 
     tolerance = 1e-9
     return (
-        str(row["norm_status"]) in {"allowed", "conditional"}
+        str(row["norm_status"])
+        in {"allowed", "conditional", "no_known_restrictions"}
         and float(row["prohibited_share"]) <= tolerance
         and float(row["unclassified_share"]) <= tolerance
         and float(row["not_assessed_share"]) <= tolerance

@@ -176,3 +176,50 @@ def test_scenario_outputs_include_map_table_and_report(tmp_path: Path) -> None:
         path = Path(output_path)
         assert path.is_file()
         assert path.stat().st_size > 0
+
+
+def test_area_without_known_restrictions_uses_landscape_class(
+    tmp_path: Path,
+) -> None:
+    """Проверить переход свободной от известных ограничений ячейки к сценарию.
+
+    Параметры: ``tmp_path`` — временная папка Pytest.
+    Возвращает: ничего; проверяются расчёт индекса и сохранение исходного
+        ландшафтного режима без нормативного усиления.
+    Ошибки: тест падает, если состояние ``no_known_restrictions`` блокирует
+        расчёт или ошибочно превращается в нормативное ``allowed``.
+    """
+
+    normative_path, indicators_path = _prepare_scenario_inputs(tmp_path)
+    normative = gpd.read_file(
+        normative_path,
+        layer="normative_grid",
+        engine="pyogrio",
+    )
+    first_index = normative.index[0]
+    normative.at[first_index, "norm_status"] = "no_known_restrictions"
+    normative.at[first_index, "allowed_share"] = 0.0
+    normative.at[first_index, "not_assessed_share"] = 0.0
+    normative.to_file(
+        normative_path,
+        layer="normative_grid",
+        driver="GPKG",
+        engine="pyogrio",
+    )
+
+    report = run_scenario_assessment(
+        normative_path,
+        indicators_path,
+        scenario_code="residential",
+        output_dir=tmp_path / "result_no_restrictions",
+    )
+    result = gpd.read_file(
+        report.output_file,
+        layer="scenario_grid",
+        engine="pyogrio",
+    ).set_index("cell_id")
+    first = result.loc["r000001_c000001"]
+
+    assert first["scenario_data_status"] == "calculated"
+    assert first["landscape_mode"] == "intensive_development"
+    assert first["recommended_mode"] == "intensive_development"

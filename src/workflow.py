@@ -76,6 +76,7 @@ def run_normative_stage(
     zones_layer: str | None = None,
     grid_path: str | Path,
     boundary_path: str | Path,
+    coverage_mode: str = "complete_zoning",
     output_dir: str | Path = Path("data/output"),
 ) -> NormativeReport:
     """Запустить нормативную проверку готовой сетки.
@@ -85,6 +86,7 @@ def run_normative_stage(
         zones_layer: название слоя GeoPackage или ``None``.
         grid_path: путь к квадратной сетке.
         boundary_path: путь к рабочей границе.
+        coverage_mode: способ трактовки площади вне нормативных зон.
         output_dir: папка для нормативной сетки и отчёта.
     Возвращает:
         ``NormativeReport`` со сводными результатами проверки.
@@ -97,6 +99,7 @@ def run_normative_stage(
         zones_layer=zones_layer,
         grid_path=grid_path,
         boundary_path=boundary_path,
+        coverage_mode=coverage_mode,
         output_dir=output_dir,
     )
 
