@@ -1,0 +1,9 @@
+*
+!.gitignore
+!README.md
+!fetch.sh
+!run.py
+!cells.csv
+!summary.csv
+!checksums.txt
+!baikal_reference.csv
